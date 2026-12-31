@@ -1,0 +1,74 @@
+name: Build and Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.8
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Run unit tests and build Debug APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Copy versioned APK
+        id: apk
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag || 'v1.0.0' }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          APK_NAME="WeFriendCheck-${TAG}-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK_NAME"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: ${{ steps.apk.outputs.apk_name }}
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ steps.apk.outputs.tag }}"
+          APK_NAME="${{ steps.apk.outputs.apk_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_NAME" --clobber
+          else
+            gh release create "$TAG" "$APK_NAME" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG} - 单删检测助手（WeFriendCheck）" \
+              --notes $'原生 Kotlin + Jetpack Compose Android 应用（Android 11+ / minSdk 30）。\n\n### 核心特性\n- 无打扰 0.01 元假转账法（不扣钱、不输密码、不删好友、不改备注）\n- 无障碍树优先 + 静态打包离线 ML Kit 中文 OCR 兜底（兼容微信 8.0.52+ 控件混淆，无需 Google Play 服务）\n- TYPE_ACCESSIBILITY_OVERLAY 可拖动悬浮控台 + 音量下键急停 + 风控熔断\n- 支持本地断点续检、3 人演练模式、页面诊断及 UTF-8 BOM CSV / JSON 导出\n\n### 安装提示\n下载下方 APK 安装即可。Android 13–16 若无障碍开关提示「受限设置」，请先在「系统设置 → 应用 → 单删检测助手 → 右上角 ⋮ → 允许受限设置」解锁后再开启无障碍。'
+          fi
