@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">单删检测助手</string>
+    <string name="accessibility_service_description">用于在微信通讯录内通过无打扰 0.01 元假转账预检（不扣钱、不输密码、不删人、不改备注）检测好友是否单删或拉黑。支持无障碍节点与离线中文 OCR 双识别，并可随时通过悬浮条或音量下键急停。</string>
+</resources>
