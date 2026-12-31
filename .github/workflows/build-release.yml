@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.2.0)'
+        description: 'Release tag name (e.g. v1.2.1)'
         required: false
-        default: 'v1.2.0'
+        default: 'v1.2.1'
 
 permissions:
   contents: write
@@ -36,12 +36,12 @@ jobs:
       - name: Run unit tests and build Debug APK
         run: gradle testDebugUnitTest assembleDebug --no-daemon
 
-      - name: Copy versioned APK
+      - name: Copy and verify signed APK
         id: apk
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag || 'v1.2.0' }}"
+            TAG="${{ inputs.tag || 'v1.2.1' }}"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
@@ -50,6 +50,18 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
           ls -lh "$APK_NAME"
+          APKSIGNER="$(ls -1 "${ANDROID_HOME}/build-tools"/*/apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" sign \
+            --ks "${HOME}/.android/debug.keystore" \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            "$APK_NAME"
+          "$APKSIGNER" verify --min-sdk-version 21 --verbose --print-certs "$APK_NAME" > /tmp/apksigner-verify.log
+          head -n 30 /tmp/apksigner-verify.log
 
       - name: Upload APK build artifact
         uses: actions/upload-artifact@v4
@@ -70,5 +82,5 @@ jobs:
             gh release create "$TAG" "$APK_NAME" \
               --target "${GITHUB_SHA}" \
               --title "${TAG} - 单删检测助手（WeFriendCheck）" \
-              --notes $'原生 Kotlin + Jetpack Compose Android 应用（Android 11+ / minSdk 30）。\n\n### 本次更新（v1.2.0）\n- **真机坐标级好友过滤（不再误点系统栏/头像）**：基于实测 ColorOS 1080×2344 OCR 快照，启用「模糊系统词（兼容 `o新的朋友` / `仅聊天的加`）+ 顶部系统区 Y 截止线 + 好友姓名列 X 范围」三重锁定，并支持好友名 OCR 模糊去重\n- **零惯性精准上下翻页**：改为两段式「750ms 匀速拖动 + 终点 180ms 停顿抬手」，防止 ColorOS 惯性飞滑跳过好友，测完当前屏自动翻至下一页继续检测\n- **快速返回通讯录（提速数倍）**：从转账页快速 2 连返回（无中途冗余 OCR），单次确认后若仍嵌套则调用微信 `LauncherUI` Intent 一步直达兜底\n- **严格准确计数**：误点/非个人好友/企业微信/白名单/已测断点绝不写入「未判定」也不占用本次检测名额\n\n### 安装提示\n下载下方 APK 覆盖安装即可。'
+              --notes $'原生 Kotlin + Jetpack Compose Android 应用（Android 11+ / minSdk 30）。\n\n### 本次更新（v1.2.1）\n- **补齐完整 APK 签名（v1 + v2 + v3）**：修复部分国产 ROM / 文件管理器校验缺失 v1（JAR）或 v3 签名时提示「安装包没有签名，无法正常安装」的问题\n- **CI 自动签名校验**：构建流程新增 `apksigner verify --verbose` 验证，确保每次发布的 APK 签名完整有效\n\n### 安装提示\n- 若此前安装过其他渠道的测试版（如 Google Drive / 旧版 GitHub Release），由于临时调试签名证书不同，请**先卸载旧版**再安装本 APK。'
           fi
