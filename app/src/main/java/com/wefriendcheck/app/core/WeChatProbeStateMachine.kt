@@ -13,12 +13,16 @@ import com.wefriendcheck.app.model.UiElement
 import kotlinx.coroutines.CancellationException
 
 /**
- * Strictly read-only real-name bracket probe state machine (v1.1.0).
+ * Strictly read-only real-name bracket probe state machine (v1.2.0).
  *
- * Opens each friend's WeChat transfer page and checks ONLY whether a masked real-name
- * suffix like (*明) is displayed in the header.
- * NEVER enters amounts, NEVER taps the numeric keypad, NEVER opens payment password sheets,
- * NEVER deletes contacts, edits remarks, or sends messages.
+ * Key guarantees:
+ * - Uses 3-layer ContactFilter.extractContactsFromSnapshot (fuzzy system words, top system Y cutoff,
+ *   friend-name column X band) so it never taps system rows, avatar text, or right index letters.
+ * - Never enters amounts, never taps the numeric keypad, never opens payment password sheets.
+ * - Fast return: executes expected rapid Back presses (no intermediate OCR), verifies main screen
+ *   once, and rescues via LauncherUI Intent if still nested.
+ * - Zero-fling controlled half-page scrollDown pagination so every friend on the next screen is checked.
+ * - Non-friend / unexpected pages return SKIPPED without recording UNKNOWN or wasting session quota.
  */
 class WeChatProbeStateMachine(
     private val driver: ScreenDriver,
@@ -83,7 +87,7 @@ class WeChatProbeStateMachine(
             if (!driver.launchWeChat()) {
                 return tripCircuitBreaker("无法启动微信，请确认已安装大陆版微信")
             }
-            driver.delayMs(1200L)
+            driver.delayMs(1100L)
 
             if (!ensureContactsTab()) {
                 return tripCircuitBreaker("未能定位微信「通讯录」页，请手动切到微信通讯录后重试")
@@ -91,32 +95,37 @@ class WeChatProbeStateMachine(
 
             var unchangedScrollCount = 0
             var previousPageSignature = ""
+            var lastLoggedSignature = ""
 
             while (!stopRequested) {
                 awaitIfPaused()
                 if (stopRequested) break
 
                 val listSnapshot = captureWithOcrFallbackIfNeeded { snap ->
-                    isOnWeChatMainScreen(snap) && hasContactRows(snap)
+                    isOnWeChatMainScreen(snap) &&
+                        ContactFilter.extractContactsFromSnapshot(snap, driver.getOverlayBounds()).contacts.isNotEmpty()
                 }
 
-                val listBreaker = PaymentSafetyGuard.evaluateCircuitBreaker(
+                PaymentSafetyGuard.evaluateCircuitBreaker(
                     snapshot = listSnapshot,
                     consecutiveUnknowns = consecutiveUnknowns,
                     overlayBounds = driver.getOverlayBounds(),
-                )
-                if (listBreaker != null) {
-                    return tripCircuitBreaker(listBreaker)
+                )?.let {
+                    return tripCircuitBreaker(it)
                 }
 
-                val cleanElements = TransferResultClassifier.filterOutOverlay(
-                    listSnapshot.elements,
-                    driver.getOverlayBounds(),
-                )
-                val footerVisible = cleanElements.any { ContactFilter.isFooterCountText(it.displayText) }
-                val candidates = extractVisibleContacts(listSnapshot)
-                val existingRecords = repository.getRecordsSnapshot()
+                val parsed = ContactFilter.extractContactsFromSnapshot(listSnapshot, driver.getOverlayBounds())
+                val footerVisible = parsed.footerVisible
+                val candidates = parsed.contacts
+                val pageSignature = candidates.joinToString("|") { ContactFilter.normalizeNameForCompare(it.displayText) }
 
+                if (pageSignature != lastLoggedSignature) {
+                    lastLoggedSignature = pageSignature
+                    val preview = candidates.take(6).joinToString("、") { it.displayText }
+                    onLog("当前屏识别到 ${candidates.size} 位好友${if (preview.isNotEmpty()) "：$preview" else ""}")
+                }
+
+                val existingRecords = repository.getRecordsSnapshot()
                 val nextContact = candidates.firstOrNull { el ->
                     !ContactFilter.shouldSkipOnList(
                         displayName = el.displayText,
@@ -131,7 +140,7 @@ class WeChatProbeStateMachine(
                     candidates.forEach { sessionVisitedNames.add(it.displayText.trim()) }
 
                     if (footerVisible) {
-                        onLog("已滚动至通讯录底部，全部可见联系人已处理")
+                        onLog("已滚动至通讯录底部，全部可见好友已处理")
                         emitProgress(
                             lifecycle = ScanLifecycleState.COMPLETED,
                             currentContact = "",
@@ -140,10 +149,7 @@ class WeChatProbeStateMachine(
                         return ScanLifecycleState.COMPLETED
                     }
 
-                    val pageSignature = candidates.joinToString("|") { it.displayText.trim() }
-                    if (pageSignature.isNotEmpty() && pageSignature == previousPageSignature) {
-                        unchangedScrollCount++
-                    } else if (candidates.isEmpty() && previousPageSignature.isEmpty()) {
+                    if (pageSignature == previousPageSignature) {
                         unchangedScrollCount++
                     } else {
                         unchangedScrollCount = 0
@@ -151,7 +157,7 @@ class WeChatProbeStateMachine(
                     previousPageSignature = pageSignature
 
                     if (unchangedScrollCount >= 2) {
-                        onLog("连续两次滚动列表无变化，视为已到通讯录底部")
+                        onLog("连续两次翻页列表无变化，视为已到通讯录底部")
                         emitProgress(
                             lifecycle = ScanLifecycleState.COMPLETED,
                             currentContact = "",
@@ -163,18 +169,13 @@ class WeChatProbeStateMachine(
                     emitProgress(
                         lifecycle = ScanLifecycleState.RUNNING,
                         currentContact = "",
-                        statusMessage = "正在下滑浏览通讯录…",
+                        statusMessage = "翻至下一页通讯录…",
                     )
+                    onLog("当前屏好友已处理完，执行零惯性下翻页")
                     val w = listSnapshot.screenWidth.coerceAtLeast(1080)
-                    val h = listSnapshot.screenHeight.coerceAtLeast(2400)
-                    driver.swipe(
-                        x1 = w / 2,
-                        y1 = (h * 0.74f).toInt(),
-                        x2 = w / 2,
-                        y2 = (h * 0.28f).toInt(),
-                        durationMs = driver.randomLong(400L, 540L),
-                    )
-                    driver.delayMs(driver.randomLong(650L, 950L))
+                    val h = listSnapshot.screenHeight.coerceAtLeast(2344)
+                    driver.scrollPageDown(w, h)
+                    driver.delayMs(650L)
                     continue
                 }
 
@@ -197,7 +198,7 @@ class WeChatProbeStateMachine(
                     break
                 }
                 if (outcome == ProbeOutcome.SKIPPED) {
-                    returnToContactsTab()
+                    // Non-friend / enterprise / whitelist / checkpoint: do NOT increment checkedInSession!
                     continue
                 }
 
@@ -270,7 +271,7 @@ class WeChatProbeStateMachine(
         // Step 1: Open profile
         emitProgress(ScanLifecycleState.RUNNING, displayName, "打开资料页：$displayName")
         driver.tapElement(contactElement)
-        driver.delayMs(700L)
+        driver.delayMs(650L)
         if (stopRequested) return ProbeOutcome.STOPPED
 
         val profileSnap = captureWithOcrFallbackIfNeeded { snap ->
@@ -293,6 +294,14 @@ class WeChatProbeStateMachine(
 
         if (ContactFilter.isEnterpriseProfile(profileClean)) {
             onLog("跳过企业/非个人联系人：$displayName")
+            fastReturnToContactsTab(expectedBacks = 1)
+            return ProbeOutcome.SKIPPED
+        }
+
+        val sendMsgBtn = findElementByExactOrContains(profileSnap, listOf("发消息"), exactFirst = true)
+        if (wechatId.isBlank() && sendMsgBtn == null) {
+            onLog("跳过非个人好友页面：$displayName")
+            fastReturnToContactsTab(expectedBacks = 1)
             return ProbeOutcome.SKIPPED
         }
 
@@ -305,23 +314,24 @@ class WeChatProbeStateMachine(
             )
         ) {
             onLog("资料页命中白名单/断点跳过：$displayName")
+            fastReturnToContactsTab(expectedBacks = 1)
             return ProbeOutcome.SKIPPED
         }
 
-        val sendMsgBtn = findElementByExactOrContains(profileSnap, listOf("发消息"), exactFirst = true)
         if (sendMsgBtn == null) {
             return handleUnknownProbe(
                 displayName = displayName,
                 wechatId = wechatId,
                 hint = "资料页未找到发消息按钮",
                 source = if (profileSnap.usedOcrFallback) ElementSource.OCR else ElementSource.ACCESSIBILITY,
+                expectedBacks = 1,
             )
         }
 
         // Step 2: Enter chat
         emitProgress(ScanLifecycleState.RUNNING, displayName, "进入聊天：$displayName")
         driver.tapElement(sendMsgBtn)
-        driver.delayMs(700L)
+        driver.delayMs(650L)
         if (stopRequested) return ProbeOutcome.STOPPED
 
         val chatSnap = driver.captureScreen(forceOcr = false)
@@ -342,9 +352,10 @@ class WeChatProbeStateMachine(
                 wechatId = wechatId,
                 hint = "未找到聊天面板+按钮",
                 source = if (chatSnap.usedOcrFallback) ElementSource.OCR else ElementSource.ACCESSIBILITY,
+                expectedBacks = 1,
             )
         }
-        driver.delayMs(700L)
+        driver.delayMs(650L)
         if (stopRequested) return ProbeOutcome.STOPPED
 
         // Step 4: Tap '转账' tile
@@ -358,12 +369,13 @@ class WeChatProbeStateMachine(
                 wechatId = wechatId,
                 hint = "面板中未找到转账入口",
                 source = if (panelSnap.usedOcrFallback) ElementSource.OCR else ElementSource.ACCESSIBILITY,
+                expectedBacks = 1,
             )
         }
 
         emitProgress(ScanLifecycleState.RUNNING, displayName, "打开转账页：$displayName")
         driver.tapElement(transferTile)
-        driver.delayMs(900L)
+        driver.delayMs(850L)
         if (stopRequested) return ProbeOutcome.STOPPED
 
         // Step 5: Inspect transfer header real-name mask ONLY (zero amount entry!)
@@ -397,8 +409,7 @@ class WeChatProbeStateMachine(
             return ProbeOutcome.CIRCUIT_BREAK
         }
 
-        // If first check didn't find the real-name bracket (or page was still loading),
-        // wait 900ms and run ONE forced-OCR confirmation capture to avoid slow-load false positives.
+        // Wait 900ms and run ONE forced-OCR confirmation capture if first check didn't find real-name mask.
         if (result.status != FriendStatus.NORMAL && !stopRequested) {
             driver.delayMs(900L)
             if (stopRequested) return ProbeOutcome.STOPPED
@@ -439,9 +450,9 @@ class WeChatProbeStateMachine(
             consecutiveUnknowns = 0
         }
 
-        // Step 6: Safely return to Contacts tab (OCR-assisted, never blindly backs out to Launcher!)
-        emitProgress(ScanLifecycleState.RUNNING, displayName, "返回通讯录…")
-        returnToContactsTab()
+        // Step 6: Fast return from Transfer page (2 rapid Backs -> single confirm -> optional LauncherUI rescue)
+        emitProgress(ScanLifecycleState.RUNNING, displayName, "快速返回通讯录…")
+        fastReturnToContactsTab(expectedBacks = 2)
 
         if (consecutiveUnknowns >= PaymentSafetyGuard.MAX_CONSECUTIVE_UNKNOWNS) {
             tripCircuitBreaker("连续 $consecutiveUnknowns 次未识别到明确结果，已自动暂停")
@@ -455,6 +466,7 @@ class WeChatProbeStateMachine(
         wechatId: String,
         hint: String,
         source: ElementSource,
+        expectedBacks: Int,
     ): ProbeOutcome {
         onLog("未判定：$displayName（$hint）")
         recordResult(
@@ -466,7 +478,7 @@ class WeChatProbeStateMachine(
         )
         consecutiveUnknowns++
         runCatching { driver.saveAutoDiagnostic("未判定：$displayName（$hint）") }
-        returnToContactsTab()
+        fastReturnToContactsTab(expectedBacks = expectedBacks)
         if (consecutiveUnknowns >= PaymentSafetyGuard.MAX_CONSECUTIVE_UNKNOWNS) {
             tripCircuitBreaker("连续 $consecutiveUnknowns 次未识别到明确结果，已自动暂停")
             return ProbeOutcome.CIRCUIT_BREAK
@@ -475,7 +487,7 @@ class WeChatProbeStateMachine(
     }
 
     private suspend fun ensureContactsTab(): Boolean {
-        for (attempt in 1..4) {
+        for (attempt in 1..3) {
             if (stopRequested) return false
             val snap = captureWithOcrFallbackIfNeeded { s ->
                 isOnWeChatMainScreen(s)
@@ -486,40 +498,75 @@ class WeChatProbeStateMachine(
             if (isOnWeChatMainScreen(snap)) {
                 if (!isContactsHeaderVisible(snap)) {
                     tapContactsTab(snap)
-                    driver.delayMs(700L)
+                    driver.delayMs(550L)
                 }
                 return true
             }
-            driver.pressBack()
-            driver.delayMs(700L)
+            if (attempt == 1) {
+                driver.jumpToWeChatMain()
+                driver.delayMs(600L)
+            } else {
+                driver.pressBack()
+                driver.delayMs(550L)
+            }
         }
         return false
     }
 
     /**
-     * Hardened return-to-contacts loop:
-     * - ALWAYS uses OCR fallback when main-screen bottom tabs are not visible in A11y tree.
-     * - Stops immediately if foreground leaves WeChat (never presses Back on Launcher).
-     * - Stops immediately as soon as WeChat main screen bottom bar is detected (NEVER presses Back on main screen!).
+     * Fast return: performs expectedBacks rapid Back presses (no intermediate OCR),
+     * then checks ONCE whether we're on WeChat's main screen. If still nested, performs
+     * a one-shot LauncherUI Intent jump as rescue. NEVER presses Back on the main screen.
      */
-    private suspend fun returnToContactsTab() {
-        for (i in 1..5) {
+    private suspend fun fastReturnToContactsTab(expectedBacks: Int) {
+        for (i in 0 until expectedBacks) {
             if (stopRequested) return
-            val snap = captureWithOcrFallbackIfNeeded { s ->
-                isOnWeChatMainScreen(s)
-            }
-            if (PaymentSafetyGuard.isNonWeChatForeground(snap.packageName)) {
-                return
-            }
-            if (isOnWeChatMainScreen(snap)) {
-                if (!isContactsHeaderVisible(snap)) {
-                    tapContactsTab(snap)
-                    driver.delayMs(650L)
-                }
-                return
-            }
             driver.pressBack()
-            driver.delayMs(700L)
+            if (i < expectedBacks - 1) {
+                driver.delayMs(280L)
+            }
+        }
+        driver.delayMs(450L)
+        if (stopRequested) return
+
+        var snap = captureWithOcrFallbackIfNeeded { s -> isOnWeChatMainScreen(s) }
+        if (PaymentSafetyGuard.isNonWeChatForeground(snap.packageName)) {
+            return
+        }
+
+        if (isOnWeChatMainScreen(snap)) {
+            if (!isContactsHeaderVisible(snap)) {
+                tapContactsTab(snap)
+                driver.delayMs(450L)
+            }
+            return
+        }
+
+        // Rescue: one-shot jump directly to WeChat LauncherUI instead of blind repeated Backs.
+        onLog("未直接回到主界面，尝试 LauncherUI 一步直达")
+        driver.jumpToWeChatMain()
+        driver.delayMs(550L)
+        if (stopRequested) return
+
+        snap = captureWithOcrFallbackIfNeeded { s -> isOnWeChatMainScreen(s) }
+        if (PaymentSafetyGuard.isNonWeChatForeground(snap.packageName)) {
+            return
+        }
+        if (isOnWeChatMainScreen(snap)) {
+            if (!isContactsHeaderVisible(snap)) {
+                tapContactsTab(snap)
+                driver.delayMs(450L)
+            }
+            return
+        }
+
+        // Final gentle fallback: single Back (e.g. if embedded fragment remained), then re-check.
+        driver.pressBack()
+        driver.delayMs(450L)
+        snap = captureWithOcrFallbackIfNeeded { s -> isOnWeChatMainScreen(s) }
+        if (isOnWeChatMainScreen(snap) && !isContactsHeaderVisible(snap)) {
+            tapContactsTab(snap)
+            driver.delayMs(450L)
         }
     }
 
@@ -529,18 +576,16 @@ class WeChatProbeStateMachine(
             driver.tapElement(tab)
             return
         }
-        // Safe geometric fallback for WeChat's 2nd bottom tab ("通讯录") ONLY when on main screen.
         val w = snap.screenWidth.coerceAtLeast(1080)
-        val h = snap.screenHeight.coerceAtLeast(2400)
+        val h = snap.screenHeight.coerceAtLeast(2344)
         driver.tap((w * 0.375f).toInt(), (h * 0.945f).toInt())
     }
 
     private suspend fun tapChatPlusButton(chatSnap: ScreenSnapshot): Boolean {
         val clean = TransferResultClassifier.filterOutOverlay(chatSnap.elements, driver.getOverlayBounds())
-        val h = chatSnap.screenHeight.coerceAtLeast(2400)
+        val h = chatSnap.screenHeight.coerceAtLeast(2344)
         val w = chatSnap.screenWidth.coerceAtLeast(1080)
 
-        // 1. Semantic accessibility label
         val byDesc = clean.firstOrNull { el ->
             val d = el.contentDescription.trim()
             val t = el.text.trim()
@@ -551,7 +596,6 @@ class WeChatProbeStateMachine(
             return driver.tapElement(byDesc)
         }
 
-        // 2. Rightmost clickable node in bottom chat input bar
         val rightmost = clean
             .filter { it.clickable && it.bounds.isValid && it.bounds.centerY > h * 0.80f && it.bounds.centerX > w * 0.78f }
             .maxByOrNull { it.bounds.centerX }
@@ -559,7 +603,6 @@ class WeChatProbeStateMachine(
             return driver.tapElement(rightmost)
         }
 
-        // 3. Geometric fallback for standard WeChat chat bottom-right '+' icon
         val fallbackX = (w * 0.93f).toInt()
         val fallbackY = (h * 0.935f).toInt()
         return driver.tap(fallbackX, fallbackY)
@@ -575,34 +618,8 @@ class WeChatProbeStateMachine(
         return driver.captureScreen(forceOcr = true)
     }
 
-    private fun extractVisibleContacts(snapshot: ScreenSnapshot): List<UiElement> {
-        val clean = TransferResultClassifier.filterOutOverlay(snapshot.elements, driver.getOverlayBounds())
-        val h = snapshot.screenHeight.coerceAtLeast(2400)
-        val w = snapshot.screenWidth.coerceAtLeast(1080)
-        val minTop = (h * 0.12f).toInt()
-        val maxBottom = (h * 0.86f).toInt()
-        val maxRight = (w * 0.90f).toInt()
-
-        return clean
-            .filter { el ->
-                val t = el.displayText
-                el.bounds.isValid &&
-                    el.bounds.centerY in minTop..maxBottom &&
-                    el.bounds.left < maxRight &&
-                    el.bounds.width >= 30 &&
-                    !ContactFilter.isSystemOrNonContact(t) &&
-                    !t.startsWith("微信号")
-            }
-            .distinctBy { "${it.displayText}_${it.bounds.centerY / 40}" }
-            .sortedBy { it.bounds.centerY }
-    }
-
-    private fun hasContactRows(snapshot: ScreenSnapshot): Boolean {
-        return extractVisibleContacts(snapshot).isNotEmpty()
-    }
-
     private fun isOnWeChatMainScreen(snapshot: ScreenSnapshot): Boolean {
-        val h = snapshot.screenHeight.coerceAtLeast(2400)
+        val h = snapshot.screenHeight.coerceAtLeast(2344)
         val clean = TransferResultClassifier.filterOutOverlay(snapshot.elements, driver.getOverlayBounds())
             .filter { it.bounds.centerY >= h * 0.85f && it.displayText.isNotBlank() }
 
@@ -620,7 +637,7 @@ class WeChatProbeStateMachine(
     }
 
     private fun isContactsHeaderVisible(snapshot: ScreenSnapshot): Boolean {
-        val h = snapshot.screenHeight.coerceAtLeast(2400)
+        val h = snapshot.screenHeight.coerceAtLeast(2344)
         val clean = TransferResultClassifier.filterOutOverlay(snapshot.elements, driver.getOverlayBounds())
         val hasTopHeader = clean.any {
             it.displayText.trim() == "通讯录" && it.bounds.centerY < h * 0.18f
@@ -629,14 +646,13 @@ class WeChatProbeStateMachine(
         return clean.any {
             val t = it.displayText.trim()
             it.bounds.centerY < h * 0.50f &&
-                (t == "新的朋友" || t == "仅聊天的朋友" || t == "群聊")
+                (t.contains("新的朋友") || t.contains("仅聊天") || t.contains("群聊"))
         }
     }
 
     private fun findBottomTab(snapshot: ScreenSnapshot, label: String): UiElement? {
-        val h = snapshot.screenHeight.coerceAtLeast(2400)
+        val h = snapshot.screenHeight.coerceAtLeast(2344)
         val clean = TransferResultClassifier.filterOutOverlay(snapshot.elements, driver.getOverlayBounds())
-        // Prefer exact match from A11y or OcrLineClusterer split cluster.
         return clean.firstOrNull {
             it.displayText.trim() == label && it.bounds.centerY >= h * 0.85f
         }

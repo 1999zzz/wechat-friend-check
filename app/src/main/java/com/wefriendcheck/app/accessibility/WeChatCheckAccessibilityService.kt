@@ -252,6 +252,47 @@ class WeChatCheckAccessibilityService :
         )
     }
 
+    override suspend fun scrollPageDown(screenWidth: Int, screenHeight: Int): Boolean {
+        val w = screenWidth.coerceAtLeast(1080)
+        val h = screenHeight.coerceAtLeast(2344)
+        return zeroFlingDrag(
+            x = w * 0.50f,
+            startY = h * 0.76f,
+            endY = h * 0.32f,
+        )
+    }
+
+    override suspend fun scrollPageUp(screenWidth: Int, screenHeight: Int): Boolean {
+        val w = screenWidth.coerceAtLeast(1080)
+        val h = screenHeight.coerceAtLeast(2344)
+        return zeroFlingDrag(
+            x = w * 0.50f,
+            startY = h * 0.32f,
+            endY = h * 0.76f,
+        )
+    }
+
+    /**
+     * Two-stage drag that holds at the destination for 180ms before lifting so Android's
+     * VelocityTracker drops to ~0 px/s, preventing inertial fling from skipping friends.
+     */
+    private suspend fun zeroFlingDrag(x: Float, startY: Float, endY: Float): Boolean {
+        val dragPath = Path().apply {
+            moveTo(x, startY)
+            lineTo(x, endY)
+        }
+        val stage1 = GestureDescription.StrokeDescription(dragPath, 0L, 750L, true)
+        val ok1 = dispatchGestureAsync(GestureDescription.Builder().addStroke(stage1).build())
+        if (!ok1) return false
+
+        val holdPath = Path().apply {
+            moveTo(x, endY)
+            lineTo(x, endY + 1f)
+        }
+        val stage2 = stage1.continueStroke(holdPath, 0L, 180L, false)
+        return dispatchGestureAsync(GestureDescription.Builder().addStroke(stage2).build())
+    }
+
     override suspend fun pressBack(): Boolean {
         return performGlobalAction(GLOBAL_ACTION_BACK)
     }
@@ -264,6 +305,24 @@ class WeChatCheckAccessibilityService :
             startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    override suspend fun jumpToWeChatMain(): Boolean {
+        return runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                setClassName(PaymentSafetyGuard.WECHAT_PACKAGE, "com.tencent.mm.ui.LauncherUI")
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+            }
+            startActivity(intent)
+            true
+        }.getOrElse {
+            launchWeChat()
+        }
     }
 
     override suspend fun delayMs(ms: Long) {

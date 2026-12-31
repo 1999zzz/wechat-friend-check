@@ -108,7 +108,7 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = "零金额纯实名括号检测（v1.1.0）",
+                        text = "零金额纯实名括号检测（v1.2.0）",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,

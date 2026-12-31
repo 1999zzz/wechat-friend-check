@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.1.0)'
+        description: 'Release tag name (e.g. v1.2.0)'
         required: false
-        default: 'v1.1.0'
+        default: 'v1.2.0'
 
 permissions:
   contents: write
@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag || 'v1.1.0' }}"
+            TAG="${{ inputs.tag || 'v1.2.0' }}"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
@@ -70,5 +70,5 @@ jobs:
             gh release create "$TAG" "$APK_NAME" \
               --target "${GITHUB_SHA}" \
               --title "${TAG} - 单删检测助手（WeFriendCheck）" \
-              --notes $'原生 Kotlin + Jetpack Compose Android 应用（Android 11+ / minSdk 30）。\n\n### 本次更新（v1.1.0）\n- **零金额纯实名括号检测**：打开转账页只读检测是否显示实名括号 `(*X)`（二次复核防慢加载），彻底取消金额输入与数字键盘操作\n- **修复测完一次退回桌面 Bug**：过滤 `com.android.systemui` 状态栏污染 + 新增 OCR 横向分词拆分合并底栏 + 返回通讯录强制 OCR 兜底\n- **精简 3 类清晰状态**：未单删·有实名 / 疑似单删或未实名 / 未判定超时，默认节奏提速至 1.5~3 秒/人\n- **失败自动留证 + APK 瘦身**：仅打包真机 ARM ABI（arm64-v8a / armeabi-v7a），未判定或熔断自动抓取诊断快照\n\n### 安装提示\n下载下方 APK 安装即可。Android 13–16 若无障碍开关提示「受限设置」，请先在「系统设置 → 应用 → 单删检测助手 → 右上角 ⋮ → 允许受限设置」解锁后再开启无障碍。'
+              --notes $'原生 Kotlin + Jetpack Compose Android 应用（Android 11+ / minSdk 30）。\n\n### 本次更新（v1.2.0）\n- **真机坐标级好友过滤（不再误点系统栏/头像）**：基于实测 ColorOS 1080×2344 OCR 快照，启用「模糊系统词（兼容 `o新的朋友` / `仅聊天的加`）+ 顶部系统区 Y 截止线 + 好友姓名列 X 范围」三重锁定，并支持好友名 OCR 模糊去重\n- **零惯性精准上下翻页**：改为两段式「750ms 匀速拖动 + 终点 180ms 停顿抬手」，防止 ColorOS 惯性飞滑跳过好友，测完当前屏自动翻至下一页继续检测\n- **快速返回通讯录（提速数倍）**：从转账页快速 2 连返回（无中途冗余 OCR），单次确认后若仍嵌套则调用微信 `LauncherUI` Intent 一步直达兜底\n- **严格准确计数**：误点/非个人好友/企业微信/白名单/已测断点绝不写入「未判定」也不占用本次检测名额\n\n### 安装提示\n下载下方 APK 覆盖安装即可。'
           fi
