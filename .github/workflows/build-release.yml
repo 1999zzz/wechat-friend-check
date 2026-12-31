@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.0)'
+        description: 'Release tag name (e.g. v1.1.0)'
         required: false
-        default: 'v1.0.0'
+        default: 'v1.1.0'
 
 permissions:
   contents: write
@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag || 'v1.0.0' }}"
+            TAG="${{ inputs.tag || 'v1.1.0' }}"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
@@ -70,5 +70,5 @@ jobs:
             gh release create "$TAG" "$APK_NAME" \
               --target "${GITHUB_SHA}" \
               --title "${TAG} - 单删检测助手（WeFriendCheck）" \
-              --notes $'原生 Kotlin + Jetpack Compose Android 应用（Android 11+ / minSdk 30）。\n\n### 核心特性\n- 无打扰 0.01 元假转账法（不扣钱、不输密码、不删好友、不改备注）\n- 无障碍树优先 + 静态打包离线 ML Kit 中文 OCR 兜底（兼容微信 8.0.52+ 控件混淆，无需 Google Play 服务）\n- TYPE_ACCESSIBILITY_OVERLAY 可拖动悬浮控台 + 音量下键急停 + 风控熔断\n- 支持本地断点续检、3 人演练模式、页面诊断及 UTF-8 BOM CSV / JSON 导出\n\n### 安装提示\n下载下方 APK 安装即可。Android 13–16 若无障碍开关提示「受限设置」，请先在「系统设置 → 应用 → 单删检测助手 → 右上角 ⋮ → 允许受限设置」解锁后再开启无障碍。'
+              --notes $'原生 Kotlin + Jetpack Compose Android 应用（Android 11+ / minSdk 30）。\n\n### 本次更新（v1.1.0）\n- **零金额纯实名括号检测**：打开转账页只读检测是否显示实名括号 `(*X)`（二次复核防慢加载），彻底取消金额输入与数字键盘操作\n- **修复测完一次退回桌面 Bug**：过滤 `com.android.systemui` 状态栏污染 + 新增 OCR 横向分词拆分合并底栏 + 返回通讯录强制 OCR 兜底\n- **精简 3 类清晰状态**：未单删·有实名 / 疑似单删或未实名 / 未判定超时，默认节奏提速至 1.5~3 秒/人\n- **失败自动留证 + APK 瘦身**：仅打包真机 ARM ABI（arm64-v8a / armeabi-v7a），未判定或熔断自动抓取诊断快照\n\n### 安装提示\n下载下方 APK 安装即可。Android 13–16 若无障碍开关提示「受限设置」，请先在「系统设置 → 应用 → 单删检测助手 → 右上角 ⋮ → 允许受限设置」解锁后再开启无障碍。'
           fi

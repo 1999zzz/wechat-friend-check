@@ -13,6 +13,7 @@ import com.wefriendcheck.app.model.ScreenSnapshot
 import com.wefriendcheck.app.model.UiElement
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -25,24 +26,25 @@ class WeChatProbeStateMachineTest {
 
     private class FakeWeChatDriver(
         private val pages: List<List<FakeContact>>,
+        private val obfuscateMainScreenA11y: Boolean = false,
     ) : ScreenDriver {
         data class FakeContact(
             val name: String,
             val wxid: String,
-            val responseHint: String,
-            val secureOnSubmit: Boolean = false,
-            val useOcrOnly: Boolean = false,
+            val realNameMask: String? = null,
+            val slowLoadMaskOnSecondCheck: String? = null,
+            val rateLimited: Boolean = false,
         )
 
-        enum class Screen { CONTACTS, PROFILE, CHAT, CHAT_PANEL, TRANSFER, RESULT }
+        enum class Screen { LAUNCHER, CHATS_MAIN, CONTACTS, PROFILE, CHAT, CHAT_PANEL, TRANSFER }
 
         var screen = Screen.CONTACTS
         var pageIndex = 0
         var activeContact: FakeContact? = null
-        var enteredAmount = ""
+        var transferCaptureCount = 0
         var currentTime = 1_700_000_000_000L
-        var tapCount = 0
-        var onProbeContactHook: ((FakeContact) -> Unit)? = null
+        var backPressedOnMain = false
+        val autoDiagnostics = mutableListOf<String>()
 
         override suspend fun launchWeChat(): Boolean {
             screen = Screen.CONTACTS
@@ -51,27 +53,49 @@ class WeChatProbeStateMachineTest {
 
         override fun getOverlayBounds(): ScreenRect = ScreenRect(760, 100, 1060, 240)
 
+        override suspend fun saveAutoDiagnostic(reason: String) {
+            autoDiagnostics.add(reason)
+        }
+
         override suspend fun captureScreen(forceOcr: Boolean): ScreenSnapshot {
             val w = 1080
-            val h = 2400
+            val h = 2344
+            if (screen == Screen.LAUNCHER) {
+                return ScreenSnapshot("com.android.launcher", w, h, emptyList(), usedOcrFallback = forceOcr)
+            }
+            if (obfuscateMainScreenA11y && !forceOcr && (screen == Screen.CHATS_MAIN || screen == Screen.CONTACTS)) {
+                // Simulate WeChat 8.0.52+ hiding A11y nodes completely on main screens
+                return ScreenSnapshot("com.tencent.mm", w, h, emptyList(), usedOcrFallback = false)
+            }
+
+            val src = if (forceOcr) ElementSource.OCR else ElementSource.ACCESSIBILITY
             val elements = when (screen) {
+                Screen.CHATS_MAIN -> listOf(
+                    UiElement(text = "微信", bounds = ScreenRect(40, 80, 200, 150), source = src),
+                    UiElement(text = "微信", bounds = ScreenRect(60, 2180, 190, 2260), source = src),
+                    UiElement(text = "通讯录", bounds = ScreenRect(330, 2180, 480, 2260), source = src),
+                    UiElement(text = "发现", bounds = ScreenRect(630, 2180, 740, 2260), source = src),
+                )
+
                 Screen.CONTACTS -> {
                     val rows = pages.getOrElse(pageIndex) { emptyList() }.mapIndexed { idx, c ->
                         UiElement(
                             text = c.name,
                             bounds = ScreenRect(120, 420 + idx * 180, 680, 520 + idx * 180),
                             clickable = true,
+                            source = src,
                         )
                     }
                     val list = mutableListOf(
-                        UiElement(text = "通讯录", bounds = ScreenRect(40, 80, 300, 160)),
-                        UiElement(text = "微信", bounds = ScreenRect(60, 2180, 240, 2320)),
-                        UiElement(text = "通讯录", bounds = ScreenRect(320, 2180, 520, 2320)),
+                        UiElement(text = "通讯录", bounds = ScreenRect(40, 80, 300, 160), source = src),
+                        UiElement(text = "微信", bounds = ScreenRect(60, 2180, 190, 2260), source = src),
+                        UiElement(text = "通讯录", bounds = ScreenRect(330, 2180, 480, 2260), source = src),
+                        UiElement(text = "发现", bounds = ScreenRect(630, 2180, 740, 2260), source = src),
                     )
                     list.addAll(rows)
                     if (pageIndex == pages.lastIndex) {
                         val total = pages.sumOf { it.size }
-                        list.add(UiElement(text = "${total}位朋友", bounds = ScreenRect(300, 1950, 780, 2050)))
+                        list.add(UiElement(text = "${total}位朋友", bounds = ScreenRect(300, 1920, 780, 2010), source = src))
                     }
                     list
                 }
@@ -79,9 +103,9 @@ class WeChatProbeStateMachineTest {
                 Screen.PROFILE -> {
                     val c = activeContact!!
                     listOf(
-                        UiElement(text = c.name, bounds = ScreenRect(200, 300, 600, 380)),
-                        UiElement(text = "微信号：${c.wxid}", bounds = ScreenRect(200, 400, 700, 460)),
-                        UiElement(text = "发消息", bounds = ScreenRect(300, 1200, 780, 1320), clickable = true),
+                        UiElement(text = c.name, bounds = ScreenRect(200, 300, 600, 380), source = src),
+                        UiElement(text = "微信号：${c.wxid}", bounds = ScreenRect(200, 400, 700, 460), source = src),
+                        UiElement(text = "发消息", bounds = ScreenRect(300, 1200, 780, 1320), clickable = true, source = src),
                     )
                 }
 
@@ -91,48 +115,31 @@ class WeChatProbeStateMachineTest {
                         contentDescription = "更多功能按钮，已折叠",
                         bounds = ScreenRect(940, 2180, 1060, 2320),
                         clickable = true,
+                        source = src,
                     ),
                 )
 
                 Screen.CHAT_PANEL -> listOf(
-                    UiElement(text = "转账", bounds = ScreenRect(540, 1800, 760, 1960), clickable = true),
+                    UiElement(text = "转账", bounds = ScreenRect(540, 1800, 760, 1960), clickable = true, source = src),
                 )
 
                 Screen.TRANSFER -> {
-                    val src = if (activeContact?.useOcrOnly == true && !forceOcr) {
-                        // Simulate WeChat 8.0.52+ obfuscation hiding A11y text until OCR runs
-                        return ScreenSnapshot("com.tencent.mm", w, h, emptyList(), usedOcrFallback = false)
-                    } else if (forceOcr) {
-                        ElementSource.OCR
-                    } else {
-                        ElementSource.ACCESSIBILITY
-                    }
-                    listOf(
-                        UiElement(text = "转账金额", bounds = ScreenRect(100, 320, 380, 400), source = src),
-                        UiElement(text = "¥ $enteredAmount", bounds = ScreenRect(100, 440, 700, 580), source = src),
-                        UiElement(text = "1", bounds = ScreenRect(40, 1500, 280, 1680), source = src),
-                        UiElement(text = "0", bounds = ScreenRect(40, 2100, 520, 2280), source = src),
-                        UiElement(text = ".", bounds = ScreenRect(540, 2100, 780, 2280), source = src),
-                        UiElement(text = "转账", bounds = ScreenRect(800, 1850, 1040, 2280), source = src),
-                    )
-                }
-
-                Screen.RESULT -> {
                     val c = activeContact!!
-                    if (c.secureOnSubmit) {
-                        return ScreenSnapshot(
-                            packageName = "com.tencent.mm",
-                            screenWidth = w,
-                            screenHeight = h,
-                            elements = emptyList(),
-                            secureWindowDetected = true,
+                    transferCaptureCount++
+                    if (c.rateLimited) {
+                        listOf(UiElement(text = "操作频繁，请稍后再试", bounds = ScreenRect(120, 900, 960, 1060), source = src))
+                    } else {
+                        val mask = c.realNameMask
+                            ?: if (transferCaptureCount >= 2) c.slowLoadMaskOnSecondCheck else null
+                        val header = if (mask != null) "转账给 ${c.name} $mask" else "转账给 ${c.name}"
+                        listOf(
+                            UiElement(text = header, bounds = ScreenRect(100, 260, 880, 340), source = src),
+                            UiElement(text = "转账金额", bounds = ScreenRect(100, 600, 380, 680), source = src),
                         )
                     }
-                    listOf(
-                        UiElement(text = c.responseHint, bounds = ScreenRect(120, 960, 960, 1180)),
-                        UiElement(text = "我知道了", bounds = ScreenRect(360, 1260, 720, 1380), clickable = true),
-                    )
                 }
+
+                Screen.LAUNCHER -> emptyList()
             }
             return ScreenSnapshot(
                 packageName = "com.tencent.mm",
@@ -144,23 +151,25 @@ class WeChatProbeStateMachineTest {
         }
 
         override suspend fun tap(x: Int, y: Int): Boolean {
-            tapCount++
             if (screen == Screen.CHAT && y > 2000 && x > 900) {
                 screen = Screen.CHAT_PANEL
-                return true
+            } else if (screen == Screen.CHATS_MAIN && y > 2000 && x in 280..500) {
+                screen = Screen.CONTACTS
             }
             return true
         }
 
         override suspend fun tapElement(element: UiElement): Boolean {
-            tapCount++
             when (screen) {
+                Screen.CHATS_MAIN -> if (element.displayText == "通讯录") {
+                    screen = Screen.CONTACTS
+                }
                 Screen.CONTACTS -> {
                     val found = pages.getOrElse(pageIndex) { emptyList() }
                         .firstOrNull { it.name == element.displayText }
                     if (found != null) {
                         activeContact = found
-                        onProbeContactHook?.invoke(found)
+                        transferCaptureCount = 0
                         screen = Screen.PROFILE
                     }
                 }
@@ -171,20 +180,9 @@ class WeChatProbeStateMachineTest {
                     screen = Screen.CHAT_PANEL
                 }
                 Screen.CHAT_PANEL -> if (element.displayText == "转账") {
-                    enteredAmount = ""
                     screen = Screen.TRANSFER
                 }
-                Screen.TRANSFER -> {
-                    when (element.displayText) {
-                        "0", ".", "1" -> enteredAmount += element.displayText
-                        "转账" -> screen = Screen.RESULT
-                    }
-                }
-                Screen.RESULT -> {
-                    if (element.displayText == "我知道了") {
-                        screen = Screen.CHAT
-                    }
-                }
+                Screen.TRANSFER, Screen.LAUNCHER -> {}
             }
             return true
         }
@@ -198,13 +196,16 @@ class WeChatProbeStateMachineTest {
         }
 
         override suspend fun pressBack(): Boolean {
-            screen = when (screen) {
-                Screen.RESULT -> Screen.CHAT
-                Screen.TRANSFER -> Screen.CHAT
-                Screen.CHAT_PANEL -> Screen.CHAT
-                Screen.CHAT -> Screen.PROFILE
-                Screen.PROFILE -> Screen.CONTACTS
-                Screen.CONTACTS -> Screen.CONTACTS
+            when (screen) {
+                Screen.TRANSFER -> screen = Screen.CHAT
+                Screen.CHAT_PANEL -> screen = Screen.CHAT
+                Screen.CHAT -> screen = Screen.CHATS_MAIN // Simulates WeChat returning directly to Chats main tab
+                Screen.PROFILE -> screen = Screen.CONTACTS
+                Screen.CHATS_MAIN, Screen.CONTACTS -> {
+                    backPressedOnMain = true
+                    screen = Screen.LAUNCHER
+                }
+                Screen.LAUNCHER -> {}
             }
             return true
         }
@@ -219,19 +220,19 @@ class WeChatProbeStateMachineTest {
     }
 
     @Test
-    fun completesMultiPageScanAndClassifiesAllStatuses() = runTest {
-        val repo = CheckResultRepository(tempFolder.newFile("state1.json"))
+    fun pureRealNameCheckWithSlowLoadRetryAndOcrAssistedReturn() = runTest {
+        val repo = CheckResultRepository(tempFolder.newFile("v11_state1.json"))
         val driver = FakeWeChatDriver(
             pages = listOf(
                 listOf(
-                    FakeWeChatDriver.FakeContact("甲_单删", "id_del", "你不是收款方好友，对方添加你为好友后才能发起转账", useOcrOnly = true),
-                    FakeWeChatDriver.FakeContact("乙_拉黑", "id_blk", "请确认你和他的好友关系是否正常"),
+                    FakeWeChatDriver.FakeContact("甲_有实名", "id_ok", realNameMask = "(*明)"),
+                    FakeWeChatDriver.FakeContact("乙_慢加载实名", "id_slow", slowLoadMaskOnSecondCheck = "(*华)"),
                 ),
                 listOf(
-                    FakeWeChatDriver.FakeContact("丙_正常", "id_ok", "", secureOnSubmit = true),
-                    FakeWeChatDriver.FakeContact("丁_未实名", "id_unv", "对方未完成实名认证"),
+                    FakeWeChatDriver.FakeContact("丙_疑似单删", "id_del", realNameMask = null),
                 ),
             ),
+            obfuscateMainScreenA11y = true,
         )
 
         val machine = WeChatProbeStateMachine(driver, repo)
@@ -239,37 +240,36 @@ class WeChatProbeStateMachineTest {
             ScanConfig(
                 dryRunEnabled = false,
                 batchLimit = 50,
-                minDelayMs = 1000L,
-                maxDelayMs = 1000L,
+                minDelayMs = 800L,
+                maxDelayMs = 800L,
                 scanMode = ScanMode.RESUME,
             ),
         )
 
         assertEquals(ScanLifecycleState.COMPLETED, end)
-        val records = repo.getRecordsSnapshot()
-        assertEquals(4, records.size)
-        assertEquals(FriendStatus.DELETED, repo.findByKey("wxid::id_del")?.status)
-        assertEquals(FriendStatus.BLOCKED, repo.findByKey("wxid::id_blk")?.status)
+        assertFalse("Must never press Back on WeChat main screen", driver.backPressedOnMain)
+        assertEquals(3, repo.getRecordsSnapshot().size)
         assertEquals(FriendStatus.NORMAL, repo.findByKey("wxid::id_ok")?.status)
-        assertEquals(FriendStatus.UNVERIFIED_OR_CANNOT_RECEIVE, repo.findByKey("wxid::id_unv")?.status)
+        assertEquals(FriendStatus.NORMAL, repo.findByKey("wxid::id_slow")?.status)
+        assertEquals(FriendStatus.SUSPECTED_DELETED, repo.findByKey("wxid::id_del")?.status)
     }
 
     @Test
     fun stopsAtDryRunLimitOfThree() = runTest {
-        val repo = CheckResultRepository(tempFolder.newFile("state2.json"))
+        val repo = CheckResultRepository(tempFolder.newFile("v11_state2.json"))
         val driver = FakeWeChatDriver(
             pages = listOf(
                 listOf(
-                    FakeWeChatDriver.FakeContact("好友1", "f1", "请输入支付密码"),
-                    FakeWeChatDriver.FakeContact("好友2", "f2", "你不是收款方好友"),
-                    FakeWeChatDriver.FakeContact("好友3", "f3", "请输入支付密码"),
-                    FakeWeChatDriver.FakeContact("好友4", "f4", "请输入支付密码"),
+                    FakeWeChatDriver.FakeContact("好友1", "f1", realNameMask = "(*一)"),
+                    FakeWeChatDriver.FakeContact("好友2", "f2", realNameMask = null),
+                    FakeWeChatDriver.FakeContact("好友3", "f3", realNameMask = "(*三)"),
+                    FakeWeChatDriver.FakeContact("好友4", "f4", realNameMask = "(*四)"),
                 ),
             ),
         )
         val machine = WeChatProbeStateMachine(driver, repo)
         val end = machine.run(
-            ScanConfig(dryRunEnabled = true, dryRunLimit = 3, minDelayMs = 1000L, maxDelayMs = 1000L),
+            ScanConfig(dryRunEnabled = true, dryRunLimit = 3, minDelayMs = 800L, maxDelayMs = 800L),
         )
 
         assertEquals(ScanLifecycleState.PAUSED_BATCH_LIMIT, end)
@@ -277,22 +277,23 @@ class WeChatProbeStateMachineTest {
     }
 
     @Test
-    fun tripsCircuitBreakerOnRateLimit() = runTest {
-        val repo = CheckResultRepository(tempFolder.newFile("state3.json"))
+    fun tripsCircuitBreakerOnRateLimitAndSavesAutoDiagnostic() = runTest {
+        val repo = CheckResultRepository(tempFolder.newFile("v11_state3.json"))
         val driver = FakeWeChatDriver(
             pages = listOf(
                 listOf(
-                    FakeWeChatDriver.FakeContact("好友A", "fa", "操作过于频繁，请稍后再试"),
-                    FakeWeChatDriver.FakeContact("好友B", "fb", "请输入支付密码"),
+                    FakeWeChatDriver.FakeContact("好友A", "fa", rateLimited = true),
+                    FakeWeChatDriver.FakeContact("好友B", "fb", realNameMask = "(*二)"),
                 ),
             ),
         )
         val machine = WeChatProbeStateMachine(driver, repo)
         val end = machine.run(
-            ScanConfig(dryRunEnabled = false, batchLimit = 20, minDelayMs = 1000L, maxDelayMs = 1000L),
+            ScanConfig(dryRunEnabled = false, batchLimit = 20, minDelayMs = 800L, maxDelayMs = 800L),
         )
 
         assertEquals(ScanLifecycleState.PAUSED_CIRCUIT_BREAKER, end)
         assertTrue(repo.getRecordsSnapshot().isEmpty())
+        assertTrue(driver.autoDiagnostics.isNotEmpty())
     }
 }

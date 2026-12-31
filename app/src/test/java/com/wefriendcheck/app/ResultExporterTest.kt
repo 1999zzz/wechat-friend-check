@@ -15,21 +15,21 @@ class ResultExporterTest {
 
     private val sampleRecords = listOf(
         FriendCheckRecord(
-            key = "wxid::del_1",
+            key = "wxid::sus_1",
             displayName = "张三, \"VIP\"\n老同学",
-            wechatId = "del_1",
-            status = FriendStatus.DELETED,
-            matchedHint = "你不是收款方好友",
+            wechatId = "sus_1",
+            status = FriendStatus.SUSPECTED_DELETED,
+            matchedHint = "转账页未显示实名括号（疑似单删或未实名）",
             source = ElementSource.OCR,
             checkedAtMs = 1735689600000L,
         ),
         FriendCheckRecord(
-            key = "wxid::blk_1",
+            key = "wxid::unk_1",
             displayName = "李四",
-            wechatId = "blk_1",
-            status = FriendStatus.BLOCKED,
-            matchedHint = "请确认你和他的好友关系是否正常",
-            source = ElementSource.ACCESSIBILITY,
+            wechatId = "unk_1",
+            status = FriendStatus.UNKNOWN,
+            matchedHint = "未检测到转账页",
+            source = ElementSource.OCR,
             checkedAtMs = 1735689605000L,
         ),
         FriendCheckRecord(
@@ -37,8 +37,8 @@ class ResultExporterTest {
             displayName = "王五",
             wechatId = "ok_1",
             status = FriendStatus.NORMAL,
-            matchedHint = "请输入支付密码",
-            source = ElementSource.ACCESSIBILITY,
+            matchedHint = "实名提示：(*五)",
+            source = ElementSource.OCR,
             checkedAtMs = 1735689610000L,
         ),
     )
@@ -47,8 +47,8 @@ class ResultExporterTest {
     fun csvIncludesUtf8BomAndEscapesSpecialChars() {
         val csv = ResultExporter.toCsvWithBom(sampleRecords)
         assertTrue(csv.startsWith("\uFEFF"))
-        assertTrue(csv.contains("备注/昵称,微信号,状态,原始提示语,识别来源,检测时间"))
-        assertTrue(csv.contains("\"张三, \"\"VIP\"\"\n老同学\",del_1,已被单删"))
+        assertTrue(csv.contains("备注/昵称,微信号,状态,检测依据/实名掩码,识别来源,检测时间"))
+        assertTrue(csv.contains("\"张三, \"\"VIP\"\"\n老同学\",sus_1,疑似单删/未实名"))
     }
 
     @Test
@@ -57,8 +57,8 @@ class ResultExporterTest {
         val raw = ResultExporter.toPrettyJson(sampleRecords, config, nowMs = 1735689620000L)
         val decoded = Json.decodeFromString<ExportPayload>(raw)
         assertEquals(3, decoded.totalCount)
-        assertEquals(1, decoded.summary[FriendStatus.DELETED.label])
-        assertEquals(1, decoded.summary[FriendStatus.BLOCKED.label])
+        assertEquals(1, decoded.summary[FriendStatus.SUSPECTED_DELETED.label])
+        assertEquals(1, decoded.summary[FriendStatus.UNKNOWN.label])
         assertEquals(1, decoded.summary[FriendStatus.NORMAL.label])
         assertEquals(sampleRecords.first().wechatId, decoded.records.first().wechatId)
     }
@@ -66,9 +66,9 @@ class ResultExporterTest {
     @Test
     fun abnormalPlainTextGroupsWithoutNormalContacts() {
         val text = ResultExporter.toAbnormalPlainText(sampleRecords)
-        assertTrue(text.contains("共 2 位异常"))
-        assertTrue(text.contains("【已被单删】(1)"))
-        assertTrue(text.contains("【已被拉黑】(1)"))
+        assertTrue(text.contains("共 2 位待确认"))
+        assertTrue(text.contains("【疑似单删/未实名】(1)"))
+        assertTrue(text.contains("【未判定/超时】(1)"))
         assertTrue(!text.contains("王五"))
     }
 }

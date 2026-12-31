@@ -13,8 +13,13 @@ data class ClassificationResult(
 )
 
 /**
- * Priority-ordered classifier for WeChat fake-transfer probe responses.
- * Always filters out the app's own overlay bounds to prevent self-pollution.
+ * Pure read-only classifier for WeChat transfer-header real-name bracket detection.
+ *
+ * On WeChat's transfer page (WITHOUT entering any amount):
+ * - If a masked real name like (*明) or (**明) appears in the header -> NORMAL (not single-deleted).
+ * - If the transfer page is confirmed loaded with NO masked real name -> SUSPECTED_DELETED
+ *   (either single-deleted, unverified real-name, or abnormal account).
+ * - Never relies on entering amounts or tapping the payment keypad.
  */
 object TransferResultClassifier {
     private val rateLimitKeywords = listOf(
@@ -26,46 +31,10 @@ object TransferResultClassifier {
         "账号存在安全风险",
     )
 
-    private val deletedKeywords = listOf(
-        "你不是收款方好友",
-        "对方添加你为好友后才能发起转账",
-        "非收款方好友",
-    )
-
-    private val blockedKeywords = listOf(
-        "请确认你和他",
-        "请确认你和她",
-        "好友关系是否正常",
-    )
-
-    private val accountAbnormalKeywords = listOf(
-        "对方账号存在异常",
-        "账号存在异常",
-        "微信号已被限制",
-        "限制登录",
-        "对方账户异常",
-        "已注销",
-        "账号违规",
-    )
-
-    private val unverifiedKeywords = listOf(
-        "对方未实名",
-        "未完成实名认证",
-        "未开通微信支付",
-        "收款方未完善身份信息",
-        "无法向该用户转账",
-        "对方暂无法收款",
-    )
-
-    private val normalPaymentKeywords = listOf(
-        "请输入支付密码",
-        "使用指纹",
-        "确认支付",
-        "面容",
-        "验证指纹",
-        "选择付款方式",
-        "支付密码",
-        "零钱通",
+    // Matches WeChat masked real-name suffix inside parens: e.g. (*明), (**明), （*伟）, OCR (•明).
+    // Strictly requires at least one mask symbol so normal remark parens like (公司) or (VIP) never match.
+    private val realNameMaskRegex = Regex(
+        "[（(]\\s*[*＊∗×•·★]{1,4}\\s*[\\u4E00-\\u9FA5A-Za-z·]{1,4}\\s*[）)]",
     )
 
     fun filterOutOverlay(
@@ -84,80 +53,23 @@ object TransferResultClassifier {
         .replace('，', ',')
         .replace('。', '.')
 
-    fun classify(
+    fun findRateLimitHint(
         snapshot: ScreenSnapshot,
         overlayBounds: ScreenRect? = null,
-        expectPostSubmit: Boolean = true,
-    ): ClassificationResult {
-        val cleanElements = filterOutOverlay(snapshot.elements, overlayBounds)
-            .filter { it.displayText.isNotBlank() }
-
-        val mergedNormalized = normalizeForMatch(cleanElements.joinToString(separator = " ") { it.displayText })
-        val primarySource = resolveSource(cleanElements, snapshot.usedOcrFallback)
-
-        // Strict priority order:
-        // 1. RATE_LIMITED
-        findMatch(cleanElements, mergedNormalized, rateLimitKeywords)?.let { (hint, src) ->
-            return ClassificationResult(FriendStatus.RATE_LIMITED, hint, src)
-        }
-        // 2. DELETED
-        findMatch(cleanElements, mergedNormalized, deletedKeywords)?.let { (hint, src) ->
-            return ClassificationResult(FriendStatus.DELETED, hint, src)
-        }
-        // 3. BLOCKED
-        findMatch(cleanElements, mergedNormalized, blockedKeywords)?.let { (hint, src) ->
-            return ClassificationResult(FriendStatus.BLOCKED, hint, src)
-        }
-        // 4. ACCOUNT_ABNORMAL
-        findMatch(cleanElements, mergedNormalized, accountAbnormalKeywords)?.let { (hint, src) ->
-            return ClassificationResult(FriendStatus.ACCOUNT_ABNORMAL, hint, src)
-        }
-        // 5. UNVERIFIED_OR_CANNOT_RECEIVE
-        findMatch(cleanElements, mergedNormalized, unverifiedKeywords)?.let { (hint, src) ->
-            return ClassificationResult(FriendStatus.UNVERIFIED_OR_CANNOT_RECEIVE, hint, src)
-        }
-        // 6. NORMAL (payment sheet keywords or FLAG_SECURE window right after submit)
-        findMatch(cleanElements, mergedNormalized, normalPaymentKeywords)?.let { (hint, src) ->
-            return ClassificationResult(FriendStatus.NORMAL, hint, src)
-        }
-        if (expectPostSubmit && snapshot.secureWindowDetected) {
-            return ClassificationResult(
-                status = FriendStatus.NORMAL,
-                matchedHint = "检测到安全支付窗口(FLAG_SECURE)",
-                source = primarySource,
-            )
-        }
-
-        // 7. UNKNOWN with short visible text snippet for diagnostics
-        val snippet = cleanElements
-            .map { it.displayText }
-            .distinct()
-            .take(6)
-            .joinToString(" | ")
-            .take(120)
-        return ClassificationResult(
-            status = FriendStatus.UNKNOWN,
-            matchedHint = snippet.ifBlank { "未识别到明确提示" },
-            source = primarySource,
-        )
-    }
-
-    private fun findMatch(
-        elements: List<UiElement>,
-        mergedNormalized: String,
-        keywords: List<String>,
     ): Pair<String, ElementSource>? {
-        for (keyword in keywords) {
-            val elementMatch = elements.firstOrNull {
-                normalizeForMatch(it.displayText).contains(keyword)
-            }
-            if (elementMatch != null) {
-                return elementMatch.displayText.take(120) to elementMatch.source
+        val clean = filterOutOverlay(snapshot.elements, overlayBounds)
+            .filter { it.displayText.isNotBlank() }
+        val mergedNormalized = normalizeForMatch(clean.joinToString(" ") { it.displayText })
+
+        for (keyword in rateLimitKeywords) {
+            val hit = clean.firstOrNull { normalizeForMatch(it.displayText).contains(keyword) }
+            if (hit != null) {
+                return hit.displayText.take(120) to hit.source
             }
         }
-        for (keyword in keywords) {
+        for (keyword in rateLimitKeywords) {
             if (mergedNormalized.contains(keyword)) {
-                val src = if (elements.any { it.source == ElementSource.OCR }) {
+                val src = if (clean.any { it.source == ElementSource.OCR }) {
                     ElementSource.OCR
                 } else {
                     ElementSource.ACCESSIBILITY
@@ -167,6 +79,136 @@ object TransferResultClassifier {
         }
         return null
     }
+
+    fun isTransferPageLoaded(
+        snapshot: ScreenSnapshot,
+        overlayBounds: ScreenRect? = null,
+    ): Boolean {
+        val clean = filterOutOverlay(snapshot.elements, overlayBounds)
+            .filter { it.displayText.isNotBlank() }
+        if (clean.isEmpty()) return false
+
+        val h = snapshot.screenHeight.coerceAtLeast(2400)
+        val merged = normalizeForMatch(clean.joinToString(" ") { it.displayText })
+
+        if (merged.contains("转账给") ||
+            merged.contains("转账金额") ||
+            merged.contains("添加转账说明")
+        ) {
+            return true
+        }
+
+        val hasCurrencyUpper = clean.any { el ->
+            el.bounds.centerY < h * 0.62f &&
+                (el.displayText.contains('¥') || el.displayText.contains('￥'))
+        }
+        val hasTransferLower = clean.any { el ->
+            el.bounds.centerY > h * 0.45f &&
+                el.displayText.contains("转账")
+        }
+        return hasCurrencyUpper && hasTransferLower
+    }
+
+    fun extractRealNameMask(
+        snapshot: ScreenSnapshot,
+        displayName: String,
+        overlayBounds: ScreenRect? = null,
+    ): Pair<String, ElementSource>? {
+        val h = snapshot.screenHeight.coerceAtLeast(2400)
+        val upperLimitY = (h * 0.55f).toInt()
+        val headerLimitY = (h * 0.45f).toInt()
+        val cleanName = displayName.trim()
+
+        val upperElements = filterOutOverlay(snapshot.elements, overlayBounds)
+            .filter { it.displayText.isNotBlank() && it.bounds.centerY < upperLimitY }
+            .sortedWith(compareBy({ it.bounds.centerY }, { it.bounds.left }))
+
+        // 1. Check individual elements in the upper transfer region first.
+        for (el in upperElements) {
+            val sanitized = stripDisplayName(el.displayText, cleanName)
+            val match = realNameMaskRegex.find(sanitized)
+            if (match != null) {
+                val mask = normalizeMaskText(match.value)
+                return mask to el.source
+            }
+        }
+
+        // 2. Check merged adjacent header lines (in case OCR splits "(" or "*明" across tokens).
+        val headerElements = upperElements.filter { it.bounds.centerY < headerLimitY }
+        if (headerElements.size >= 2) {
+            val mergedHeader = headerElements.joinToString("") { el ->
+                stripDisplayName(el.displayText, cleanName)
+            }
+            val match = realNameMaskRegex.find(mergedHeader)
+            if (match != null) {
+                val src = if (headerElements.any { it.source == ElementSource.OCR }) {
+                    ElementSource.OCR
+                } else {
+                    ElementSource.ACCESSIBILITY
+                }
+                return normalizeMaskText(match.value) to src
+            }
+        }
+
+        return null
+    }
+
+    fun classifyTransferHeader(
+        snapshot: ScreenSnapshot,
+        displayName: String,
+        overlayBounds: ScreenRect? = null,
+    ): ClassificationResult {
+        // Priority 1: Rate-limit / risk warning always wins.
+        findRateLimitHint(snapshot, overlayBounds)?.let { (hint, src) ->
+            return ClassificationResult(FriendStatus.RATE_LIMITED, hint, src)
+        }
+
+        val clean = filterOutOverlay(snapshot.elements, overlayBounds)
+            .filter { it.displayText.isNotBlank() }
+        val primarySource = resolveSource(clean, snapshot.usedOcrFallback)
+
+        // Priority 2: Must confirm we actually landed on the transfer page before declaring absence.
+        if (!isTransferPageLoaded(snapshot, overlayBounds)) {
+            val snippet = clean.map { it.displayText }.distinct().take(6).joinToString(" | ").take(100)
+            return ClassificationResult(
+                status = FriendStatus.UNKNOWN,
+                matchedHint = if (snippet.isNotBlank()) "未检测到转账页：$snippet" else "未检测到转账页",
+                source = primarySource,
+            )
+        }
+
+        // Priority 3: Real-name masked suffix (*X) confirms friend has NOT single-deleted us.
+        extractRealNameMask(snapshot, displayName, overlayBounds)?.let { (mask, src) ->
+            return ClassificationResult(
+                status = FriendStatus.NORMAL,
+                matchedHint = "实名提示：$mask",
+                source = src,
+            )
+        }
+
+        // Priority 4: Transfer page confirmed loaded without real-name bracket.
+        return ClassificationResult(
+            status = FriendStatus.SUSPECTED_DELETED,
+            matchedHint = "转账页未显示实名括号（疑似单删或未实名）",
+            source = primarySource,
+        )
+    }
+
+    private fun stripDisplayName(raw: String, displayName: String): String {
+        if (displayName.isEmpty()) return raw
+        val exactRemoved = raw.replace(displayName, "")
+        val normalizedName = normalizeForMatch(displayName)
+        return if (normalizedName.isNotEmpty() && exactRemoved == raw) {
+            raw.replace(Regex(Regex.escape(normalizedName)), "")
+        } else {
+            exactRemoved
+        }
+    }
+
+    private fun normalizeMaskText(raw: String): String = raw
+        .replace('（', '(')
+        .replace('）', ')')
+        .replace(Regex("\\s+"), "")
 
     private fun resolveSource(elements: List<UiElement>, usedOcrFallback: Boolean): ElementSource {
         return when {

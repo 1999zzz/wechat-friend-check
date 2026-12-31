@@ -108,13 +108,13 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = "只读离线假转账检测（0.01 元）",
+                        text = "零金额纯实名括号检测（v1.1.0）",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                     Text(
-                        text = "不扣钱 · 不输密码 · 不删人 · 不改备注 · 全程本地离线运行",
+                        text = "不输金额 · 不碰键盘 · 不弹密码框 · 不删人 · 不改备注",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                     )
@@ -231,13 +231,8 @@ fun HomeScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatBox("正常好友", records.count { it.status == FriendStatus.NORMAL }, WeChatEmeraldDark, Modifier.weight(1f))
-                    StatBox("已被单删", records.count { it.status == FriendStatus.DELETED }, CoralRed, Modifier.weight(1f))
-                    StatBox("已被拉黑", records.count { it.status == FriendStatus.BLOCKED }, Color(0xFFB71C1C), Modifier.weight(1f))
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatBox("账号异常", records.count { it.status == FriendStatus.ACCOUNT_ABNORMAL }, WarmAmber, Modifier.weight(1f))
-                    StatBox("未实名/禁收", records.count { it.status == FriendStatus.UNVERIFIED_OR_CANNOT_RECEIVE }, DeepBlue, Modifier.weight(1f))
+                    StatBox("未单删·有实名", records.count { it.status == FriendStatus.NORMAL }, WeChatEmeraldDark, Modifier.weight(1f))
+                    StatBox("疑似单删/未实名", records.count { it.status == FriendStatus.SUSPECTED_DELETED }, CoralRed, Modifier.weight(1f))
                     StatBox("未判定/超时", records.count { it.status == FriendStatus.UNKNOWN }, NeutralSlate, Modifier.weight(1f))
                 }
             }

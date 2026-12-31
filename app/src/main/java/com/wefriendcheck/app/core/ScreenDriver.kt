@@ -19,4 +19,5 @@ interface ScreenDriver {
     suspend fun delayMs(ms: Long)
     fun randomLong(minInclusive: Long, maxInclusive: Long): Long
     fun nowMs(): Long
+    suspend fun saveAutoDiagnostic(reason: String) {}
 }

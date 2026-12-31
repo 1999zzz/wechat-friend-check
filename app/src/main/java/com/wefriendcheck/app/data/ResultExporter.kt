@@ -20,7 +20,7 @@ object ResultExporter {
     fun toCsvWithBom(records: List<FriendCheckRecord>): String {
         val sb = StringBuilder()
         sb.append(UTF8_BOM)
-        sb.append("备注/昵称,微信号,状态,原始提示语,识别来源,检测时间\r\n")
+        sb.append("备注/昵称,微信号,状态,检测依据/实名掩码,识别来源,检测时间\r\n")
         for (record in records) {
             sb.append(escapeCsv(record.displayName)).append(',')
             sb.append(escapeCsv(record.wechatId)).append(',')
@@ -35,7 +35,12 @@ object ResultExporter {
 
     fun toPrettyJson(records: List<FriendCheckRecord>, config: ScanConfig, nowMs: Long = System.currentTimeMillis()): String {
         val summary = LinkedHashMap<String, Int>()
-        for (status in FriendStatus.entries) {
+        val exportedStatuses = listOf(
+            FriendStatus.NORMAL,
+            FriendStatus.SUSPECTED_DELETED,
+            FriendStatus.UNKNOWN,
+        )
+        for (status in exportedStatuses) {
             summary[status.label] = records.count { it.status == status }
         }
         val payload = ExportPayload(
@@ -50,19 +55,17 @@ object ResultExporter {
 
     fun toAbnormalPlainText(records: List<FriendCheckRecord>): String {
         val groups = listOf(
-            FriendStatus.DELETED,
-            FriendStatus.BLOCKED,
-            FriendStatus.ACCOUNT_ABNORMAL,
-            FriendStatus.UNVERIFIED_OR_CANNOT_RECEIVE,
+            FriendStatus.SUSPECTED_DELETED,
             FriendStatus.UNKNOWN,
         )
         val abnormalTotal = records.count { it.status in groups }
         if (abnormalTotal == 0) {
-            return "暂未发现单删、拉黑或异常好友（共记录 ${records.size} 位）。"
+            return "暂未发现疑似单删/未实名或未判定好友（共记录 ${records.size} 位）。"
         }
 
         val sb = StringBuilder()
-        sb.appendLine("微信好友单删检测异常汇总（共 $abnormalTotal 位异常 / 总记录 ${records.size} 位）")
+        sb.appendLine("微信好友实名检测异常汇总（共 $abnormalTotal 位待确认 / 总记录 ${records.size} 位）")
+        sb.appendLine("说明：转账页未显示实名括号 (*X) 可能是已被单删、对方未实名或账号异常，请人工复核。")
         for (status in groups) {
             val matched = records.filter { it.status == status }
             if (matched.isEmpty()) continue

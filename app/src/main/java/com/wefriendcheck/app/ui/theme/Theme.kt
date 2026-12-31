@@ -56,10 +56,7 @@ private val DarkColors = darkColorScheme(
 
 fun statusColor(status: FriendStatus): Color = when (status) {
     FriendStatus.NORMAL -> WeChatEmeraldDark
-    FriendStatus.DELETED -> CoralRed
-    FriendStatus.BLOCKED -> Color(0xFFB71C1C)
-    FriendStatus.ACCOUNT_ABNORMAL -> WarmAmber
-    FriendStatus.UNVERIFIED_OR_CANNOT_RECEIVE -> DeepBlue
+    FriendStatus.SUSPECTED_DELETED -> CoralRed
     FriendStatus.UNKNOWN -> NeutralSlate
     FriendStatus.RATE_LIMITED -> Color(0xFF9C27B0)
 }

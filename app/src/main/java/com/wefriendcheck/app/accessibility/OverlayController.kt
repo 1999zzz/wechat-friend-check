@@ -170,7 +170,7 @@ class OverlayController(
             if (diagnosticOnlyMode) return@post
             val countText = "${progress.checkedInSession}/${progress.sessionTarget}"
             val label = when (progress.lifecycle) {
-                ScanLifecycleState.RUNNING -> "检测 $countText · ${progress.currentContact.ifBlank { "执行中" }}"
+                ScanLifecycleState.RUNNING -> "${countText} · ${progress.statusMessage.ifBlank { progress.currentContact }}"
                 ScanLifecycleState.PAUSED_REST -> "休眠 ${progress.restRemainingSec}s · $countText"
                 ScanLifecycleState.PAUSED_USER -> "已暂停 · $countText"
                 ScanLifecycleState.PAUSED_BATCH_LIMIT -> "批次完成 · $countText"

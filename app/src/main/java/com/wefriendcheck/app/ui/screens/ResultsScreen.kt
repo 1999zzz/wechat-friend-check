@@ -49,12 +49,9 @@ import com.wefriendcheck.app.ui.theme.statusColor
 
 private enum class ResultFilter(val label: String, val status: FriendStatus?) {
     ALL("全部", null),
-    DELETED("已单删", FriendStatus.DELETED),
-    BLOCKED("已拉黑", FriendStatus.BLOCKED),
-    ABNORMAL("账号异常", FriendStatus.ACCOUNT_ABNORMAL),
-    UNVERIFIED("未实名", FriendStatus.UNVERIFIED_OR_CANNOT_RECEIVE),
+    SUSPECTED_DELETED("疑似单删/未实名", FriendStatus.SUSPECTED_DELETED),
     UNKNOWN("未判定", FriendStatus.UNKNOWN),
-    NORMAL("正常", FriendStatus.NORMAL),
+    NORMAL("未单删·有实名", FriendStatus.NORMAL),
 }
 
 @OptIn(ExperimentalLayoutApi::class)

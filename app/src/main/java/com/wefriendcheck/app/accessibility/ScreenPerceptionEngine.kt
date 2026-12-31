@@ -5,13 +5,13 @@ import android.accessibilityservice.AccessibilityService.ERROR_TAKE_SCREENSHOT_I
 import android.accessibilityservice.AccessibilityService.ScreenshotResult
 import android.accessibilityservice.AccessibilityService.TakeScreenshotCallback
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.wefriendcheck.app.core.PaymentSafetyGuard
 import com.wefriendcheck.app.core.TransferResultClassifier
 import com.wefriendcheck.app.model.DiagnosticSnapshot
@@ -28,8 +28,9 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 
 /**
- * Combines Android Accessibility tree extraction with throttled takeScreenshot()
- * and offline ML Kit Chinese OCR fallback to handle WeChat 8.0.52+ node obfuscation.
+ * Combines Android Accessibility tree extraction (strictly filtered to TYPE_APPLICATION windows,
+ * excluding our own overlay and SystemUI status bar) with throttled takeScreenshot() and offline
+ * ML Kit Chinese OCR fallback to handle WeChat 8.0.52+ node obfuscation.
  */
 class ScreenPerceptionEngine(
     private val service: AccessibilityService,
@@ -55,7 +56,7 @@ class ScreenPerceptionEngine(
             it.displayText.any { ch -> ch.isLetterOrDigit() || ch.code in 0x4E00..0x9FFF }
         }
         val shouldRunOcr = forceOcr ||
-            (pkgName == PaymentSafetyGuard.WECHAT_PACKAGE && readableA11yCount < 3)
+            (pkgName == PaymentSafetyGuard.WECHAT_PACKAGE && readableA11yCount < AUTO_OCR_MIN_READABLE_NODES)
 
         if (!shouldRunOcr) {
             return ScreenSnapshot(
@@ -72,13 +73,10 @@ class ScreenPerceptionEngine(
 
         val capture = captureBitmapThrottled()
         var ocrElements = emptyList<UiElement>()
-        var secureWindow = capture.secureSuspected
+        val secureWindow = capture.secureSuspected
 
         if (capture.bitmap != null) {
             try {
-                if (!secureWindow && isLowerHalfMostlyBlack(capture.bitmap)) {
-                    secureWindow = true
-                }
                 ocrElements = withContext(Dispatchers.Default) {
                     ocrEngine.recognize(capture.bitmap)
                 }
@@ -109,13 +107,10 @@ class ScreenPerceptionEngine(
         val (pkgName, a11yElements) = extractAccessibilityTree(overlayBounds)
         val capture = captureBitmapThrottled()
         var ocrElements = emptyList<UiElement>()
-        var secureWindow = capture.secureSuspected
+        val secureWindow = capture.secureSuspected
 
         if (capture.bitmap != null) {
             try {
-                if (!secureWindow && isLowerHalfMostlyBlack(capture.bitmap)) {
-                    secureWindow = true
-                }
                 ocrElements = withContext(Dispatchers.Default) {
                     ocrEngine.recognize(capture.bitmap)
                 }
@@ -143,23 +138,33 @@ class ScreenPerceptionEngine(
     private fun extractAccessibilityTree(overlayBounds: ScreenRect?): Pair<String, List<UiElement>> {
         val collected = mutableListOf<UiElement>()
         val roots = mutableListOf<AccessibilityNodeInfo>()
-
-        val activeRoot = service.rootInActiveWindow
-        var activePackage = activeRoot?.packageName?.toString().orEmpty()
-        if (activeRoot != null && activePackage != PaymentSafetyGuard.SELF_PACKAGE) {
-            roots.add(activeRoot)
-        }
+        var activePackage = ""
 
         val windows = runCatching { service.windows }.getOrNull().orEmpty()
-        for (win in windows) {
+        // Prioritize active/focused TYPE_APPLICATION windows and strictly exclude Self + SystemUI.
+        val appWindows = windows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { (if (it.isActive) 2 else 0) + (if (it.isFocused) 1 else 0) }
+
+        for (win in appWindows) {
             val winRoot = win.root ?: continue
             val pkg = winRoot.packageName?.toString().orEmpty()
-            if (pkg == PaymentSafetyGuard.SELF_PACKAGE) continue
-            if (activePackage.isEmpty() || activePackage == PaymentSafetyGuard.SELF_PACKAGE) {
+            if (isIgnoredPackage(pkg)) continue
+            if (activePackage.isEmpty()) {
                 activePackage = pkg
             }
             if (roots.none { it == winRoot }) {
                 roots.add(winRoot)
+            }
+        }
+
+        // Fallback to rootInActiveWindow only if service.windows produced no valid app window.
+        if (roots.isEmpty()) {
+            val activeRoot = service.rootInActiveWindow
+            val pkg = activeRoot?.packageName?.toString().orEmpty()
+            if (activeRoot != null && !isIgnoredPackage(pkg)) {
+                activePackage = pkg
+                roots.add(activeRoot)
             }
         }
 
@@ -171,6 +176,10 @@ class ScreenPerceptionEngine(
         return activePackage to filtered
     }
 
+    private fun isIgnoredPackage(pkg: String): Boolean {
+        return pkg == PaymentSafetyGuard.SELF_PACKAGE || pkg.startsWith(SYSTEM_UI_PREFIX)
+    }
+
     private fun traverseNode(
         node: AccessibilityNodeInfo,
         out: MutableList<UiElement>,
@@ -179,7 +188,7 @@ class ScreenPerceptionEngine(
     ) {
         if (depth > maxDepth) return
         val pkg = node.packageName?.toString().orEmpty()
-        if (pkg == PaymentSafetyGuard.SELF_PACKAGE) return
+        if (isIgnoredPackage(pkg)) return
 
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
@@ -262,7 +271,7 @@ class ScreenPerceptionEngine(
                         }
 
                         override fun onFailure(errorCode: Int) {
-                            // Error code 4 = ERROR_TAKE_SCREENSHOT_SECURE_WINDOW on API 30+ (hidden constant in older stubs).
+                            // Error code 4 = ERROR_TAKE_SCREENSHOT_SECURE_WINDOW on API 30+.
                             val secureSuspected = errorCode == ERROR_SECURE_WINDOW_CODE
                             if (cont.isActive) {
                                 cont.resume(
@@ -283,32 +292,6 @@ class ScreenPerceptionEngine(
             }
         }
 
-    /**
-     * Some Android devices return an all-black frame instead of a failure callback when
-     * FLAG_SECURE covers the payment password sheet in the lower half of the display.
-     */
-    private fun isLowerHalfMostlyBlack(bitmap: Bitmap): Boolean {
-        if (bitmap.width < 10 || bitmap.height < 10) return false
-        var sampled = 0
-        var blackCount = 0
-        val startY = bitmap.height / 2
-        val stepX = (bitmap.width / 12).coerceAtLeast(1)
-        val stepY = (bitmap.height / 20).coerceAtLeast(1)
-        var y = startY
-        while (y < bitmap.height) {
-            var x = 0
-            while (x < bitmap.width) {
-                val pixel = bitmap.getPixel(x, y)
-                val lum = (Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)) / 3
-                if (lum < 6) blackCount++
-                sampled++
-                x += stepX
-            }
-            y += stepY
-        }
-        return sampled > 0 && blackCount.toFloat() / sampled.toFloat() > 0.96f
-    }
-
     private fun getScreenSize(): Pair<Int, Int> {
         val wm = service.getSystemService(WindowManager::class.java)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -326,5 +309,7 @@ class ScreenPerceptionEngine(
     companion object {
         private const val MIN_SCREENSHOT_INTERVAL_MS = 1100L
         private const val ERROR_SECURE_WINDOW_CODE = 4
+        private const val AUTO_OCR_MIN_READABLE_NODES = 5
+        private const val SYSTEM_UI_PREFIX = "com.android.systemui"
     }
 }

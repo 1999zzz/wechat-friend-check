@@ -74,11 +74,8 @@ data class ScreenSnapshot(
 
 @Serializable
 enum class FriendStatus(val label: String, val isAbnormal: Boolean) {
-    NORMAL("正常好友", false),
-    DELETED("已被单删", true),
-    BLOCKED("已被拉黑", true),
-    ACCOUNT_ABNORMAL("对方账号异常", true),
-    UNVERIFIED_OR_CANNOT_RECEIVE("对方未实名/无法收款", true),
+    NORMAL("未单删·有实名", false),
+    SUSPECTED_DELETED("疑似单删/未实名", true),
     UNKNOWN("未判定/超时", true),
     RATE_LIMITED("触发风控熔断", false),
 }
@@ -103,10 +100,10 @@ enum class ScanLifecycleState(val label: String) {
 
 @Serializable
 data class ScanConfig(
-    val minDelayMs: Long = 3000L,
-    val maxDelayMs: Long = 6000L,
+    val minDelayMs: Long = 1500L,
+    val maxDelayMs: Long = 3000L,
     val restEveryCount: Int = 50,
-    val restDurationSec: Int = 30,
+    val restDurationSec: Int = 15,
     val batchLimit: Int = 200,
     val dryRunEnabled: Boolean = true,
     val dryRunLimit: Int = 3,
@@ -119,7 +116,7 @@ data class ScanConfig(
         batchLimit.coerceAtLeast(1)
     }
 
-    fun sanitizedMinDelayMs(): Long = minDelayMs.coerceAtLeast(1000L)
+    fun sanitizedMinDelayMs(): Long = minDelayMs.coerceAtLeast(800L)
 
     fun sanitizedMaxDelayMs(): Long = maxDelayMs.coerceAtLeast(sanitizedMinDelayMs())
 

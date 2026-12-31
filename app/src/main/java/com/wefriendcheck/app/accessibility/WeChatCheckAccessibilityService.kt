@@ -277,6 +277,14 @@ class WeChatCheckAccessibilityService :
 
     override fun nowMs(): Long = System.currentTimeMillis()
 
+    override suspend fun saveAutoDiagnostic(reason: String) {
+        runCatching {
+            val snap = perceptionEngine.captureDiagnosticSnapshot(getOverlayBounds())
+            RepositoryProvider.get(this@WeChatCheckAccessibilityService).saveDiagnostic(snap)
+            ScanRuntimeBus.appendLog("已自动留存诊断快照：$reason（无障碍 ${snap.a11yElements.size} / OCR ${snap.ocrElements.size}）")
+        }
+    }
+
     private suspend fun dispatchGestureAsync(gesture: GestureDescription): Boolean =
         suspendCancellableCoroutine { cont ->
             val dispatched = dispatchGesture(
